@@ -5,37 +5,27 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"restapi/todo"
+	"strconv"
+	"task-manager/repository"
+	"task-manager/todo"
 	"time"
 
 	"github.com/gorilla/mux"
 )
 
 type HTTPHandlers struct {
-	todoList *todo.List
+	taskStore repository.TaskStore
 }
 
-func NewHTTPHandlers(todoList *todo.List) *HTTPHandlers {
+func NewHTTPHandlers(taskStore repository.TaskStore) *HTTPHandlers {
 	return &HTTPHandlers{
-		todoList: todoList,
+		taskStore: taskStore,
 	}
 }
 
-/*
-pattern: /tasks
-method:  POST
-info:    JSON in HTTP request body
-
-succeed:
-  - status code:   201 Created
-  - response body: JSON represent created task
-
-failed:
-  - status code:   400, 409, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleCreateTask(w http.ResponseWriter, r *http.Request) {
 	var taskDTO TaskDTO
+
 	if err := json.NewDecoder(r.Body).Decode(&taskDTO); err != nil {
 		errDTO := ErrorDTO{
 			Message: err.Error(),
@@ -57,50 +47,44 @@ func (h *HTTPHandlers) HandleCreateTask(w http.ResponseWriter, r *http.Request) 
 	}
 
 	todoTask := todo.NewTask(taskDTO.Title, taskDTO.Description)
-	if err := h.todoList.AddTask(todoTask); err != nil {
+
+	createdTask, err := h.taskStore.CreateTask(r.Context(), todoTask)
+	if err != nil {
 		errDTO := ErrorDTO{
 			Message: err.Error(),
 			Time:    time.Now(),
 		}
 
-		if errors.Is(err, todo.ErrTaskAlreadyExists) {
-			http.Error(w, errDTO.ToString(), http.StatusConflict)
-		} else {
-			http.Error(w, errDTO.ToString(), http.StatusInternalServerError)
-		}
-
+		http.Error(w, errDTO.ToString(), http.StatusInternalServerError)
 		return
 	}
 
-	b, err := json.MarshalIndent(todoTask, "", "    ")
+	b, err := json.MarshalIndent(createdTask, "", "    ")
 	if err != nil {
 		panic(err)
 	}
 
 	w.WriteHeader(http.StatusCreated)
+
 	if _, err := w.Write(b); err != nil {
 		fmt.Println("failed to write http response:", err)
 		return
 	}
 }
 
-/*
-pattern: /tasks/{title}
-method:  GET
-info:    pattern
-
-succeed:
-  - status code: 200 Ok
-  - response body: JSON represented found task
-
-failed:
-  - status code: 400, 404, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleGetTask(w http.ResponseWriter, r *http.Request) {
-	title := mux.Vars(r)["title"]
+	id, err := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
+	if err != nil {
+		errDTO := ErrorDTO{
+			Message: "invalid task id",
+			Time:    time.Now(),
+		}
 
-	task, err := h.todoList.GetTask(title)
+		http.Error(w, errDTO.ToString(), http.StatusBadRequest)
+		return
+	}
+
+	task, err := h.taskStore.GetTask(r.Context(), id)
 	if err != nil {
 		errDTO := ErrorDTO{
 			Message: err.Error(),
@@ -122,81 +106,77 @@ func (h *HTTPHandlers) HandleGetTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
+
 	if _, err := w.Write(b); err != nil {
 		fmt.Println("failed to write http response:", err)
 		return
 	}
 }
 
-/*
-pattern: /tasks
-method:  GET
-info:    -
-
-succeed:
-  - status code: 200 Ok
-  - response body: JSON represented found tasks
-
-failed:
-  - status code: 400, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleGetAllTasks(w http.ResponseWriter, r *http.Request) {
-	tasks := h.todoList.ListTasks()
+	tasks, err := h.taskStore.ListTasks(r.Context())
+	if err != nil {
+		errDTO := ErrorDTO{
+			Message: err.Error(),
+			Time:    time.Now(),
+		}
+
+		http.Error(w, errDTO.ToString(), http.StatusInternalServerError)
+		return
+	}
+
 	b, err := json.MarshalIndent(tasks, "", "    ")
 	if err != nil {
 		panic(err)
 	}
 
 	w.WriteHeader(http.StatusOK)
+
 	if _, err := w.Write(b); err != nil {
 		fmt.Println("failed to write http response:", err)
 		return
 	}
 }
 
-/*
-pattern: /tasks?completed=true если мы получаем список НЕвыполненных задач, то в query параметре должно быть completed=false, а не true
-method:  GET
-info:    query params
-
-succeed:
-  - status code: 200 Ok
-  - response body: JSON represented found tasks
-
-failed:
-  - status code: 400, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleGetAllUncompletedTasks(w http.ResponseWriter, r *http.Request) {
-	uncompletedTasks := h.todoList.ListUncompletedTasks()
-	b, err := json.MarshalIndent(uncompletedTasks, "", "    ")
+	tasks, err := h.taskStore.ListUncompletedTasks(r.Context())
+	if err != nil {
+		errDTO := ErrorDTO{
+			Message: err.Error(),
+			Time:    time.Now(),
+		}
+
+		http.Error(w, errDTO.ToString(), http.StatusInternalServerError)
+		return
+	}
+
+	b, err := json.MarshalIndent(tasks, "", "    ")
 	if err != nil {
 		panic(err)
 	}
 
 	w.WriteHeader(http.StatusOK)
+
 	if _, err := w.Write(b); err != nil {
 		fmt.Println("failed to write http response:", err)
 		return
 	}
 }
 
-/*
-pattern: /tasks/{title}
-method:  PATCH
-info:    pattern + JSON in request body
-
-succeed:
-  - status code: 200 Ok
-  - response body: JSON represented changed task
-
-failed:
-  - status code: 400, 409, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleCompleteTask(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
+	if err != nil {
+		errDTO := ErrorDTO{
+			Message: "invalid task id",
+			Time:    time.Now(),
+		}
+
+		http.Error(w, errDTO.ToString(), http.StatusBadRequest)
+		return
+	}
+
 	var completeDTO CompleteTaskDTO
+
 	if err := json.NewDecoder(r.Body).Decode(&completeDTO); err != nil {
 		errDTO := ErrorDTO{
 			Message: err.Error(),
@@ -207,17 +187,12 @@ func (h *HTTPHandlers) HandleCompleteTask(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	title := mux.Vars(r)["title"]
-
-	var (
-		changedTask todo.Task
-		err         error
-	)
+	var changedTask todo.Task
 
 	if completeDTO.Complete {
-		changedTask, err = h.todoList.CompleteTask(title)
+		changedTask, err = h.taskStore.CompleteTask(r.Context(), id)
 	} else {
-		changedTask, err = h.todoList.UncompleteTask(title)
+		changedTask, err = h.taskStore.UncompleteTask(r.Context(), id)
 	}
 
 	if err != nil {
@@ -240,29 +215,27 @@ func (h *HTTPHandlers) HandleCompleteTask(w http.ResponseWriter, r *http.Request
 		panic(err)
 	}
 
+	w.WriteHeader(http.StatusOK)
+
 	if _, err := w.Write(b); err != nil {
 		fmt.Println("failed to write http response:", err)
 		return
 	}
 }
 
-/*
-pattern: /tasks/{title}
-method:  DELETE
-info:    pattern
-
-succeed:
-  - status code: 204 No Content
-  - response body: -
-
-failed:
-  - status code: 400, 404, 500, ...
-  - response body: JSON with error + time
-*/
 func (h *HTTPHandlers) HandleDeleteTask(w http.ResponseWriter, r *http.Request) {
-	title := mux.Vars(r)["title"]
+	id, err := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
+	if err != nil {
+		errDTO := ErrorDTO{
+			Message: "invalid task id",
+			Time:    time.Now(),
+		}
 
-	if err := h.todoList.DeleteTask(title); err != nil {
+		http.Error(w, errDTO.ToString(), http.StatusBadRequest)
+		return
+	}
+
+	if err := h.taskStore.DeleteTask(r.Context(), id); err != nil {
 		errDTO := ErrorDTO{
 			Message: err.Error(),
 			Time:    time.Now(),
